@@ -4,6 +4,7 @@
 #include <stdlib.h>    // for malloc, free, rand, srand
 #include <string.h>    // for strlen, strdup
 #include <time.h>      // for clock, time
+#include <xxhash.h>
 
 #include "swiss_hashmap.h"
 
@@ -48,7 +49,7 @@ static char* generate_random_key(size_t length) {
 static void test_basic_operations(void) {
     printf("Testing basic operations...\n");
 
-    hashmap_t* map = hashmap_create(16, NULL, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(16, XXH3_64bits, string_eq, string_free, int_free);
     assert(map != nullptr);
     assert(hashmap_size(map) == 0);
 
@@ -119,7 +120,7 @@ static void test_basic_operations(void) {
 static void test_incremental_rehashing(void) {
     printf("Testing incremental rehashing...\n");
 
-    hashmap_t* map = hashmap_create(16, NULL, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(16, XXH3_64bits, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     const size_t num_items = 100;
@@ -184,7 +185,7 @@ static void test_incremental_rehashing(void) {
 static void benchmark_insertions(void) {
     printf("Benchmarking insertions with %d items...\n", PERF_TEST_SIZE);
 
-    hashmap_t* map = hashmap_create(1024, NULL, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(1024, XXH3_64bits, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     // Pre-generate test data
@@ -227,7 +228,7 @@ static void benchmark_insertions(void) {
 static void benchmark_lookups(void) {
     printf("Benchmarking lookups with %d items...\n", PERF_TEST_SIZE);
 
-    hashmap_t* map = hashmap_create(1024, NULL, string_eq, nullptr, nullptr);
+    hashmap_t* map = hashmap_create(1024, XXH3_64bits, string_eq, nullptr, nullptr);
     assert(map != nullptr);
 
     // Pre-generate and insert test data
@@ -301,7 +302,7 @@ static void benchmark_lookups(void) {
 static void stress_test(void) {
     printf("Running stress test with mixed operations...\n");
 
-    hashmap_t* map = hashmap_create(64, NULL, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(64, XXH3_64bits, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     const int num_ops = 100000;

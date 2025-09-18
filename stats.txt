@@ -1,0 +1,57 @@
+Swiss Table Hashmap Test Suite
+==============================
+
+Testing basic operations...
+✓ Basic operations test passed
+
+Testing incremental rehashing...
+  Rehashing triggered at size 15, load factor: 0.47
+  Rehashing triggered at size 29, load factor: 0.45
+  Rehashing triggered at size 30, load factor: 0.47
+  Rehashing triggered at size 31, load factor: 0.48
+  Rehashing triggered at size 57, load factor: 0.45
+  Rehashing triggered at size 58, load factor: 0.45
+  Rehashing triggered at size 59, load factor: 0.46
+  Rehashing triggered at size 60, load factor: 0.47
+  Rehashing triggered at size 61, load factor: 0.48
+  Rehashing triggered at size 62, load factor: 0.48
+  Rehashing triggered at size 63, load factor: 0.49
+  Rehashing completed after 1 additional operations
+✓ Incremental rehashing test passed
+
+Benchmarking insertions with 1000000 items...
+  Inserted 1000000 items in 0.263 seconds
+  Rate: 3806377 insertions/second
+  Final size: 1000000, load factor: 0.48
+✓ Insertion benchmark completed
+
+Benchmarking lookups with 1000000 items...
+  Setup complete. Size: 1000000, load factor: 0.48
+  Performed 1000000 successful lookups in 0.139 seconds
+  Rate: 7193158 lookups/second
+  Performed 1000000 failed lookups in 0.102 seconds
+  Rate: 9784927 failed lookups/second
+✓ Lookup benchmark completed
+
+Running stress test with mixed operations...
+  Progress: 0/100000 ops, size: 0, rehashing: no
+  Progress: 10000/100000 ops, size: 3930, rehashing: no
+  Progress: 20000/100000 ops, size: 7938, rehashing: no
+  Progress: 30000/100000 ops, size: 12008, rehashing: no
+  Progress: 40000/100000 ops, size: 16040, rehashing: no
+  Progress: 50000/100000 ops, size: 20068, rehashing: no
+  Progress: 60000/100000 ops, size: 24064, rehashing: no
+  Progress: 70000/100000 ops, size: 28106, rehashing: no
+  Progress: 80000/100000 ops, size: 32109, rehashing: no
+  Progress: 90000/100000 ops, size: 36100, rehashing: no
+  Final statistics:
+    Inserts: 59923
+    Updates: 0
+    Removes: 20015
+    Lookups: 20061
+    Final size: 39908
+    Load factor: 0.61
+✓ Stress test completed
+
+🎉 All tests passed successfully!
+The Swiss table hashmap implementation is working correctly.

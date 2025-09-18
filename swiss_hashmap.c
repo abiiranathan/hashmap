@@ -67,10 +67,13 @@ typedef struct {
 } __attribute__((aligned(16))) group_t;
 
 /**
- * Key-value pair structure.
+ * Key-value pair structure with cached hash.
  * Generic implementation using void pointers.
  */
 typedef struct {
+    /** Cached full hash of the key to avoid recomputation */
+    uint64_t key_hash;
+
     /** Pointer to key data */
     void* key;
 
@@ -88,7 +91,7 @@ typedef struct {
     size_t group_count; /** Number of groups in this bucket */
     size_t group_mask;  /** group_count - 1 */
     group_t* groups;    /** Array of control byte groups for fast scanning */
-    kvpair_t* slots;    /** Array of key-value pairs */
+    kvpair_t* slots;    /** Array of key-value pairs with cached hashes */
     size_t size;        /** Current number of occupied slots */
     size_t capacity;    /** Total capacity (number of slots) */
 } bucket_t;
@@ -111,11 +114,6 @@ typedef struct hashmap_t {
         size_t next_slot; /** Next slot index to rehash */
     } rehash_state;
 } hashmap_t;
-
-// Forward declarations
-static bool bucket_init(bucket_t* bucket, size_t capacity);
-static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_fn_t value_free);
-static void advance_rehash(hashmap_t* map);
 
 /**
  * Default key equality function using memcmp.
@@ -189,7 +187,6 @@ static inline uint32_t trailing_zeros(uint32_t mask) {
  * @param capacity Desired capacity (will be rounded up to multiple of GROUP_SIZE).
  * @return True on success, false on allocation failure.
  */
-// Update bucket_init to use power-of-two groups
 static bool bucket_init(bucket_t* bucket, size_t capacity) {
     if (capacity < HASHMAP_MIN_CAPACITY) {
         capacity = HASHMAP_MIN_CAPACITY;
@@ -209,7 +206,7 @@ static bool bucket_init(bucket_t* bucket, size_t capacity) {
     bucket->groups      = aligned_alloc(16, total_groups * sizeof(group_t));
     if (!bucket->groups) return false;
 
-    bucket->slots = malloc(bucket->capacity * sizeof(kvpair_t));
+    bucket->slots = calloc(bucket->capacity, sizeof(kvpair_t));
     if (!bucket->slots) {
         free(bucket->groups);
         return false;
@@ -249,11 +246,9 @@ static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_
 
             uint8_t ctrl = bucket->groups[group_idx].ctrl[offset];
 
-            // CRITICAL FIX: Only process slots that are actually full
+            // Only process slots that are actually full
             if (IS_FULL(ctrl)) {
                 kvpair_t* slot = &bucket->slots[i];
-
-                // Additional safety: check that pointers are valid
                 if (key_free != NULL && slot->key != NULL) {
                     key_free(slot->key);
                     slot->key = NULL;
@@ -287,6 +282,15 @@ static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_
     bucket->group_count = 0;
 }
 
+/**
+ * Find a key in a bucket using cached hash for faster comparison.
+ * @param bucket Pointer to bucket to search.
+ * @param key Key to find.
+ * @param key_size Size of key in bytes.
+ * @param hash Pre-computed hash of the key.
+ * @param key_eq Key equality function.
+ * @return Pointer to found slot, or NULL if not found.
+ */
 static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key_size,
                              uint64_t hash, key_eq_fn_t key_eq) {
     if (__builtin_expect(bucket->capacity == 0, 0)) {
@@ -313,12 +317,14 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
             if (__builtin_expect(abs_idx < bucket->capacity, 1)) {
                 const kvpair_t* slot = &bucket->slots[abs_idx];
 
-                // Quick size check first (often eliminates need for memcmp)
-                if (__builtin_expect(slot->key_size == key_size, 1)) {
-                    // Prefetch the key data for comparison only if size matches
-                    __builtin_prefetch(slot->key, 0, 0);
-                    if (__builtin_expect(key_eq(key, key_size, slot->key, slot->key_size), 1)) {
-                        return (kvpair_t*)slot;
+                // First check cached hash for quick elimination
+                if (__builtin_expect(slot->key_hash == hash, 1)) {
+                    // Then check size
+                    if (__builtin_expect(slot->key_size == key_size, 1)) {
+                        // Finally, check actual key content
+                        if (__builtin_expect(key_eq(key, key_size, slot->key, slot->key_size), 1)) {
+                            return (kvpair_t*)slot;
+                        }
                     }
                 }
             }
@@ -343,14 +349,13 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
 }
 
 /**
- * Insert or update a key-value pair in the bucket.
+ * Insert or update a key-value pair in the bucket with cached hash.
  * @param bucket Pointer to bucket for insertion.
  * @param key Key to insert.
  * @param key_size Size of key in bytes.
  * @param value Value to insert.
  * @param hash Pre-computed hash of the key.
  * @param key_eq Key equality function.
- * @param map_key_size Key size from hashmap (0 for variable size).
  * @return Pointer to the inserted/updated slot, NULL on failure.
  */
 static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, void* value,
@@ -370,7 +375,8 @@ static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, voi
             size_t abs_idx       = group_idx * GROUP_SIZE + slot_offset;
             kvpair_t* slot       = &bucket->slots[abs_idx];
 
-            if (key_eq(key, key_size, slot->key, slot->key_size)) {
+            // Use cached hash for quick comparison first
+            if (slot->key_hash == hash && key_eq(key, key_size, slot->key, slot->key_size)) {
                 slot->value = value;
                 return slot;
             }
@@ -388,6 +394,7 @@ static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, voi
             slot->key                = key;
             slot->key_size           = key_size;
             slot->value              = value;
+            slot->key_hash           = hash;
             bucket->size++;
             return slot;
         }
@@ -407,7 +414,6 @@ static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, voi
  * @param key_size Size of key in bytes.
  * @param hash Pre-computed hash of the key.
  * @param key_eq Key equality function.
- * @param map_key_size Key size from hashmap (0 for variable size).
  * @return Pointer to removed slot, NULL if not found.
  */
 static kvpair_t* bucket_remove(bucket_t* bucket, const void* key, size_t key_size, uint64_t hash,
@@ -430,7 +436,7 @@ static kvpair_t* bucket_remove(bucket_t* bucket, const void* key, size_t key_siz
 }
 
 /**
- * Perform one batch of incremental rehashing.
+ * Perform one batch of incremental rehashing using cached hashes.
  * @param map Pointer to hashmap performing rehashing.
  */
 static void advance_rehash(hashmap_t* map) {
@@ -467,23 +473,23 @@ static void advance_rehash(hashmap_t* map) {
                 continue;
             }
 
-            size_t key_size = old_slot->key_size;
-            uint64_t hash   = map->hash_fn(old_slot->key, key_size);
-
-            kvpair_t* new_slot = bucket_insert(new_bucket, old_slot->key, key_size, old_slot->value,
-                                               hash, map->key_eq_fn);
+            // Use cached hash instead of recomputing
+            uint64_t hash      = old_slot->key_hash;
+            kvpair_t* new_slot = bucket_insert(new_bucket, old_slot->key, old_slot->key_size,
+                                               old_slot->value, hash, map->key_eq_fn);
 
             if (new_slot == NULL) {
                 // New bucket full - this shouldn't happen
                 break;
             }
 
-            // CRITICAL: Clear the old slot FIRST, then mark control byte
+            // Clear the old slot FIRST, then mark control byte
             old_slot->key      = NULL;
             old_slot->key_size = 0;
             old_slot->value    = NULL;
+            old_slot->key_hash = 0;
 
-            // THEN mark as empty (not deleted) since we're transferring, not deleting
+            // Mark as empty (not deleted) since we're transferring, not deleting
             old_bucket->groups[group_idx].ctrl[offset] = CTRL_EMPTY;
 
             old_bucket->size--;
@@ -576,8 +582,6 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
     advance_rehash(map);
     uint64_t hash = map->hash_fn(key, key_size);
 
-    // --- NEW, CORRECT LOGIC ---
-
     // Step 1: Check primary table for an existing key. If found, update it.
     kvpair_t* slot = bucket_find(&map->primary, key, key_size, hash, map->key_eq_fn);
     if (slot != NULL) {
@@ -607,7 +611,6 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
     // --- Key does NOT exist in either table. Proceed with insertion. ---
 
     // Step 3: Check if the primary table is full. If so, start a rehash.
-    // This check prevents inserting into a table that's about to be replaced.
     if (map->primary.size >= (size_t)(map->primary.capacity * HASHMAP_MAX_LOAD_FACTOR)) {
         if (!map->rehash_state.active) {
             size_t new_capacity = map->primary.capacity * 2;
