@@ -15,18 +15,6 @@ typedef struct {
     int value;
 } test_pair_t;
 
-static uint64_t string_hash(const void* key, size_t key_size) {
-    (void)key_size;  // Unused for null-terminated strings
-    const char* str = (const char*)key;
-    uint64_t hash   = 5381;
-
-    int c;
-    while ((c = *str++)) {
-        hash = ((hash << 5) + hash) + (uint64_t)c;  // hash * 33 + c
-    }
-    return hash;
-}
-
 static bool string_eq(const void* key1, size_t key1_size, const void* key2, size_t key2_size) {
     (void)key1_size;
     (void)key2_size;  // Unused
@@ -60,7 +48,7 @@ static char* generate_random_key(size_t length) {
 static void test_basic_operations(void) {
     printf("Testing basic operations...\n");
 
-    hashmap_t* map = hashmap_create(16, string_hash, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(16, NULL, string_eq, string_free, int_free);
     assert(map != nullptr);
     assert(hashmap_size(map) == 0);
 
@@ -131,7 +119,7 @@ static void test_basic_operations(void) {
 static void test_incremental_rehashing(void) {
     printf("Testing incremental rehashing...\n");
 
-    hashmap_t* map = hashmap_create(16, string_hash, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(16, NULL, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     const size_t num_items = 100;
@@ -196,7 +184,7 @@ static void test_incremental_rehashing(void) {
 static void benchmark_insertions(void) {
     printf("Benchmarking insertions with %d items...\n", PERF_TEST_SIZE);
 
-    hashmap_t* map = hashmap_create(1024, string_hash, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(1024, NULL, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     // Pre-generate test data
@@ -239,7 +227,7 @@ static void benchmark_insertions(void) {
 static void benchmark_lookups(void) {
     printf("Benchmarking lookups with %d items...\n", PERF_TEST_SIZE);
 
-    hashmap_t* map = hashmap_create(1024, string_hash, string_eq, nullptr, nullptr);
+    hashmap_t* map = hashmap_create(1024, NULL, string_eq, nullptr, nullptr);
     assert(map != nullptr);
 
     // Pre-generate and insert test data
@@ -313,7 +301,7 @@ static void benchmark_lookups(void) {
 static void stress_test(void) {
     printf("Running stress test with mixed operations...\n");
 
-    hashmap_t* map = hashmap_create(64, string_hash, string_eq, string_free, int_free);
+    hashmap_t* map = hashmap_create(64, NULL, string_eq, string_free, int_free);
     assert(map != nullptr);
 
     const int num_ops = 100000;

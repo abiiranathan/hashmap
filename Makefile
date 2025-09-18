@@ -9,15 +9,15 @@ DEBUG_CFLAGS = -std=c23 -Wall -Wextra -Werror -pedantic -g -O0 -DDEBUG -fsanitiz
 # Platform-specific settings
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)
-    LDFLAGS = -lm
+    LDFLAGS = -lm -lxxhash
     SIMD_FLAGS = -msse2 -mavx2
 endif
 ifeq ($(UNAME_S),Darwin)
-    LDFLAGS = -lm
+    LDFLAGS = -lm -lxxhash
     SIMD_FLAGS = -msse2 -mavx2
 endif
 ifeq ($(OS),Windows_NT)
-    LDFLAGS = -lm
+    LDFLAGS = -lm -lxxhash
     SIMD_FLAGS = -msse2 -mavx2
     EXE_SUFFIX = .exe
 endif

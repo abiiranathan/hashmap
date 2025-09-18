@@ -1,11 +1,11 @@
-#include <assert.h>     // for assert
-#include <immintrin.h>  // for SIMD intrinsics (SSE2/AVX2)
-#include <stdbool.h>    // for bool, true, false
-#include <stdint.h>     // for uint8_t, uint32_t, uint64_t
-#include <stdio.h>      // for fprintf, stderr
-#include <stdlib.h>     // for malloc, free, aligned_alloc
-#include <string.h>     // for memset, memcmp
+#include <assert.h>   // for assert
+#include <stdbool.h>  // for bool, true, false
+#include <stdint.h>   // for uint8_t, uint32_t, uint64_t
+#include <stdio.h>    // for fprintf, stderr
+#include <stdlib.h>   // for malloc, free, aligned_alloc
+#include <string.h>   // for memset, memcmp
 
+#include "hash.h"
 #include "swiss_hashmap.h"
 
 /** Maximum load factor before triggering rehash (87.5%) */
@@ -109,24 +109,6 @@ static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_
 static void advance_rehash(hashmap_t* map);
 
 /**
- * FNV-1a hash function - fast and well-distributed.
- * @param data Pointer to data to hash.
- * @param len Length of data in bytes.
- * @return 64-bit hash value.
- */
-static uint64_t fnv1a_hash(const void* data, size_t len) {
-    const uint8_t* bytes = (const uint8_t*)data;
-    uint64_t hash        = 14695981039346656037ULL;  // FNV offset basis
-
-    for (size_t i = 0; i < len; i++) {
-        hash ^= bytes[i];
-        hash *= 1099511628211ULL;  // FNV prime
-    }
-
-    return hash;
-}
-
-/**
  * Default key equality function using memcmp.
  * @param key1 First key to compare.
  * @param key1_size Size of first key.
@@ -144,18 +126,12 @@ static bool default_key_eq(const void* key1, size_t key1_size, const void* key2,
  * @return Bitmask of available positions.
  */
 static uint32_t group_match_empty_or_deleted(const group_t* group) {
-    __m128i ctrl_vec = _mm_load_si128((__m128i*)group->ctrl);
+    const __m128i ctrl_vec = _mm_load_si128((const __m128i*)group->ctrl);
 
-    // Create vectors for empty and deleted bytes
-    __m128i empty_vec   = _mm_set1_epi8((char)CTRL_EMPTY);
-    __m128i deleted_vec = _mm_set1_epi8((char)CTRL_DELETED);
-
-    // Compare for empty and deleted slots
-    __m128i cmp_empty   = _mm_cmpeq_epi8(ctrl_vec, empty_vec);
-    __m128i cmp_deleted = _mm_cmpeq_epi8(ctrl_vec, deleted_vec);
-
-    // Combine the comparisons
-    __m128i cmp = _mm_or_si128(cmp_empty, cmp_deleted);
+    // More efficient: check if high bit is set (both empty=0x80 and deleted=0xFE have high bit)
+    const __m128i high_bit_mask = _mm_set1_epi8((char)0x80);
+    const __m128i masked        = _mm_and_si128(ctrl_vec, high_bit_mask);
+    const __m128i cmp           = _mm_cmpeq_epi8(masked, high_bit_mask);
 
     return (uint32_t)_mm_movemask_epi8(cmp);
 }
@@ -167,17 +143,14 @@ static uint32_t group_match_empty_or_deleted(const group_t* group) {
  * @return Bitmask of matching positions.
  */
 static uint32_t group_match(const group_t* group, uint8_t hash_fragment) {
-    // Load 16 control bytes into SIMD register
-    __m128i ctrl_vec = _mm_load_si128((__m128i*)group->ctrl);
+    // Load control bytes
+    const __m128i ctrl_vec = _mm_load_si128((const __m128i*)group->ctrl);
 
-    // Create vector with hash fragment replicated 16 times
-    __m128i hash_vec = _mm_set1_epi8((char)hash_fragment);
+    // Create comparison vector
+    const __m128i hash_vec = _mm_set1_epi8((char)hash_fragment);
 
-    // Compare all bytes in parallel
-    __m128i cmp = _mm_cmpeq_epi8(ctrl_vec, hash_vec);
-
-    // Convert comparison result to bitmask
-    return (uint32_t)_mm_movemask_epi8(cmp);
+    // Compare and generate mask in one operation
+    return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(ctrl_vec, hash_vec));
 }
 
 /**
@@ -314,51 +287,55 @@ static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_
 
 static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key_size,
                              uint64_t hash, key_eq_fn_t key_eq) {
-    if (bucket->capacity == 0) {
+    if (__builtin_expect(bucket->capacity == 0, 0)) {
         return NULL;
     }
 
-    uint8_t hash_fragment = H2(hash);
-    size_t group_idx      = hash % bucket->group_count;
+    const uint8_t hash_fragment = H2(hash);
+    size_t group_idx            = hash % bucket->group_count;
 
-    // Probe groups using quadratic probing
+    // Prefetch the first group we'll access
+    __builtin_prefetch(&bucket->groups[group_idx], 0, 3);
+
     for (size_t probe = 0; probe < bucket->group_count; probe++) {
-        // Check group index boundary
-        if (group_idx >= bucket->group_count) {
-            group_idx = 0;  // Wrap around
-        }
-
         const group_t* group = &bucket->groups[group_idx];
 
-        // Find all slots with matching hash fragment
+        // Find matching hash fragments using SIMD
         uint32_t match_mask = group_match(group, hash_fragment);
 
-        while (match_mask != 0) {
-            uint32_t slot_offset = trailing_zeros(match_mask);
-            size_t abs_idx       = group_idx * GROUP_SIZE + slot_offset;
+        // Process matches using bit manipulation tricks
+        while (__builtin_expect(match_mask != 0, 0)) {
+            const uint32_t slot_offset = (uint32_t)__builtin_ctz(match_mask);
+            const size_t abs_idx       = group_idx * GROUP_SIZE + slot_offset;
 
-            if (abs_idx < bucket->capacity) {
+            if (__builtin_expect(abs_idx < bucket->capacity, 1)) {
                 const kvpair_t* slot = &bucket->slots[abs_idx];
 
-                // Only consider full slots for key comparison
-                if (IS_FULL(group->ctrl[slot_offset])) {
-                    if (key_eq(key, key_size, slot->key, slot->key_size)) {
+                // Prefetch the key data for comparison
+                __builtin_prefetch(slot->key, 0, 0);
+
+                // Quick size check first (often eliminates need for memcmp)
+                if (__builtin_expect(slot->key_size == key_size, 1)) {
+                    if (__builtin_expect(key_eq(key, key_size, slot->key, slot->key_size), 1)) {
                         return (kvpair_t*)slot;
                     }
                 }
             }
 
-            // Clear the processed bit and continue
-            match_mask &= match_mask - 1;
+            // Clear the processed bit (faster than mask & (mask-1))
+            match_mask ^= (1U << slot_offset);
         }
 
-        // Check for empty group to terminate probing
-        if (group_match_empty(group) != 0) {
+        // Early termination check - if we see empty slots, we can stop
+        if (__builtin_expect(group_match_empty(group) != 0, 0)) {
             break;
         }
 
-        // Move to next group (quadratic probing)
+        // Quadratic probing with prefetching
         group_idx = (group_idx + probe + 1) % bucket->group_count;
+        if (__builtin_expect(probe + 1 < bucket->group_count, 1)) {
+            __builtin_prefetch(&bucket->groups[group_idx], 0, 3);
+        }
     }
 
     return NULL;
@@ -568,7 +545,7 @@ hashmap_t* hashmap_create(size_t initial_capacity, hash_fn_t hash_fn, key_eq_fn_
     map->secondary = (bucket_t){0};
 
     // Set up function pointers
-    map->hash_fn       = hash_fn != NULL ? hash_fn : fnv1a_hash;
+    map->hash_fn       = hash_fn != NULL ? hash_fn : simd_hash;
     map->key_eq_fn     = key_eq_fn != NULL ? key_eq_fn : default_key_eq;
     map->key_free_fn   = key_free_fn;
     map->value_free_fn = value_free_fn;
