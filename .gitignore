@@ -1,0 +1,5 @@
+*.o
+*.so
+*.a
+swiss_test
+swiss_test_debug
