@@ -1,6 +1,7 @@
 #ifndef HASH_H
 #define HASH_H
 
+#include <string.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,6 +16,12 @@ extern "C" {
 
 static inline uint64_t simd_hash(const void* data, size_t len) {
     const uint8_t* bytes = (const uint8_t*)data;
+    if (len <= 8) {
+        // Direct uint64_t hash for small keys
+        uint64_t value = 0;
+        memcpy(&value, data, len);
+        return value * 0x9e3779b9;  // Fast multiply hash
+    }
 
 #ifdef __AVX2__
     // AVX2 path - process 32 bytes at a time with parallel CRC32

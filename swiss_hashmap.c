@@ -17,7 +17,7 @@
 /** Number of slots to rehash per operation during incremental rehashing */
 #define REHASH_BATCH_SIZE 8
 
-/** Group size for Swiss table (matches cache line / SIMD width) */
+/** Group size for Swiss table (SIMD width & must be power of 2) */
 #define GROUP_SIZE 16
 
 /** Control byte values for Swiss table metadata */
@@ -43,6 +43,19 @@
 
 /** Check if control byte represents a full slot (has hash fragment) */
 #define IS_FULL(ctrl) ((ctrl) < 0x80)  // CRITICAL FIX: Full slots have high bit = 0
+
+// Helper function to compute next power of two
+static size_t next_power_of_two(size_t n) {
+    if (n == 0) return 1;
+    n--;
+    n |= n >> 1;
+    n |= n >> 2;
+    n |= n >> 4;
+    n |= n >> 8;
+    n |= n >> 16;
+    n |= n >> 32;
+    return n + 1;
+}
 
 /**
  * Swiss table group - contains control bytes for fast parallel scanning.
@@ -72,16 +85,12 @@ typedef struct {
  * Swiss table bucket structure containing groups and key-value pairs.
  */
 typedef struct {
-    /** Number of groups in this bucket */
-    size_t group_count;
-    /** Array of control byte groups for fast scanning */
-    group_t* groups;
-    /** Array of key-value pairs */
-    kvpair_t* slots;
-    /** Current number of occupied slots */
-    size_t size;
-    /** Total capacity (number of slots) */
-    size_t capacity;
+    size_t group_count; /** Number of groups in this bucket */
+    size_t group_mask;  /** group_count - 1 */
+    group_t* groups;    /** Array of control byte groups for fast scanning */
+    kvpair_t* slots;    /** Array of key-value pairs */
+    size_t size;        /** Current number of occupied slots */
+    size_t capacity;    /** Total capacity (number of slots) */
 } bucket_t;
 
 /**
@@ -180,43 +189,36 @@ static inline uint32_t trailing_zeros(uint32_t mask) {
  * @param capacity Desired capacity (will be rounded up to multiple of GROUP_SIZE).
  * @return True on success, false on allocation failure.
  */
+// Update bucket_init to use power-of-two groups
 static bool bucket_init(bucket_t* bucket, size_t capacity) {
     if (capacity < HASHMAP_MIN_CAPACITY) {
         capacity = HASHMAP_MIN_CAPACITY;
     }
 
-    // Round up capacity to a multiple of GROUP_SIZE
-    size_t required_slots = ((capacity + GROUP_SIZE - 1) / GROUP_SIZE) * GROUP_SIZE;
-
-    // Number of actual groups needed
-    size_t required_groups = required_slots / GROUP_SIZE;
-
-    // Add one extra group for sentinel padding
-    size_t total_groups = required_groups + 1;
+    // Calculate required groups (round up to next power of two)
+    size_t required_groups = next_power_of_two((capacity + GROUP_SIZE - 1) / GROUP_SIZE);
+    size_t required_slots  = required_groups * GROUP_SIZE;
 
     bucket->capacity    = required_slots;
     bucket->size        = 0;
-    bucket->group_count = required_groups;  // Only count actual usable groups
+    bucket->group_count = required_groups;
+    bucket->group_mask  = required_groups - 1;
 
     // Allocate groups with extra sentinel group
-    bucket->groups = aligned_alloc(16, total_groups * sizeof(group_t));
-    if (bucket->groups == NULL) {
-        return false;
-    }
+    size_t total_groups = required_groups + 1;
+    bucket->groups      = aligned_alloc(16, total_groups * sizeof(group_t));
+    if (!bucket->groups) return false;
 
     bucket->slots = malloc(bucket->capacity * sizeof(kvpair_t));
-    if (bucket->slots == NULL) {
+    if (!bucket->slots) {
         free(bucket->groups);
         return false;
     }
 
-    // CRITICAL FIX: Initialize all control bytes properly
-    // 1. Initialize all usable control bytes to EMPTY
+    // Initialize control bytes
     for (size_t i = 0; i < required_groups; i++) {
         memset(bucket->groups[i].ctrl, CTRL_EMPTY, GROUP_SIZE);
     }
-
-    // 2. Initialize the sentinel group
     memset(bucket->groups[required_groups].ctrl, CTRL_SENTINEL, GROUP_SIZE);
 
     return true;
@@ -292,7 +294,7 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
     }
 
     const uint8_t hash_fragment = H2(hash);
-    size_t group_idx            = hash % bucket->group_count;
+    size_t group_idx            = hash & bucket->group_mask;
 
     // Prefetch the first group we'll access
     __builtin_prefetch(&bucket->groups[group_idx], 0, 3);
@@ -311,19 +313,18 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
             if (__builtin_expect(abs_idx < bucket->capacity, 1)) {
                 const kvpair_t* slot = &bucket->slots[abs_idx];
 
-                // Prefetch the key data for comparison
-                __builtin_prefetch(slot->key, 0, 0);
-
                 // Quick size check first (often eliminates need for memcmp)
                 if (__builtin_expect(slot->key_size == key_size, 1)) {
+                    // Prefetch the key data for comparison only if size matches
+                    __builtin_prefetch(slot->key, 0, 0);
                     if (__builtin_expect(key_eq(key, key_size, slot->key, slot->key_size), 1)) {
                         return (kvpair_t*)slot;
                     }
                 }
             }
 
-            // Clear the processed bit (faster than mask & (mask-1))
-            match_mask ^= (1U << slot_offset);
+            // Clear the processed bit
+            match_mask &= match_mask - 1;
         }
 
         // Early termination check - if we see empty slots, we can stop
@@ -332,7 +333,7 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
         }
 
         // Quadratic probing with prefetching
-        group_idx = (group_idx + probe + 1) % bucket->group_count;
+        group_idx = (group_idx + probe + 1) & bucket->group_mask;
         if (__builtin_expect(probe + 1 < bucket->group_count, 1)) {
             __builtin_prefetch(&bucket->groups[group_idx], 0, 3);
         }
@@ -354,63 +355,49 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
  */
 static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, void* value,
                                uint64_t hash, key_eq_fn_t key_eq) {
-    if (bucket->capacity == 0) {
-        return NULL;
-    }
+    if (__builtin_expect(bucket->capacity == 0, 0)) return NULL;
 
     uint8_t hash_fragment = H2(hash);
-    size_t group_idx      = hash % bucket->group_count;
+    size_t group_idx      = hash & bucket->group_mask;
 
-    // First pass: look for existing key
     for (size_t probe = 0; probe < bucket->group_count; probe++) {
-        group_t* group = &bucket->groups[group_idx];
-
+        group_t* group      = &bucket->groups[group_idx];
         uint32_t match_mask = group_match(group, hash_fragment);
-        while (match_mask != 0) {
-            uint32_t slot_offset = trailing_zeros(match_mask);
+
+        // Check for existing key
+        while (match_mask) {
+            uint32_t slot_offset = (uint32_t)__builtin_ctz(match_mask);
             size_t abs_idx       = group_idx * GROUP_SIZE + slot_offset;
+            kvpair_t* slot       = &bucket->slots[abs_idx];
 
-            if (abs_idx < bucket->capacity) {
-                kvpair_t* slot = &bucket->slots[abs_idx];
-                if (key_eq(key, key_size, slot->key, slot->key_size)) {
-                    // Update existing slot
-                    slot->value = value;
-                    return slot;
-                }
+            if (key_eq(key, key_size, slot->key, slot->key_size)) {
+                slot->value = value;
+                return slot;
             }
-
             match_mask &= match_mask - 1;
         }
 
-        // Check for available slot (empty or deleted)
-        uint32_t available_mask = group_match_empty_or_deleted(group);
-        if (available_mask != 0) {
-            uint32_t slot_offset = trailing_zeros(available_mask);
+        // Find available slot
+        uint32_t avail_mask = group_match_empty_or_deleted(group);
+        if (avail_mask) {
+            uint32_t slot_offset = (uint32_t)__builtin_ctz(avail_mask);
             size_t abs_idx       = group_idx * GROUP_SIZE + slot_offset;
+            kvpair_t* slot       = &bucket->slots[abs_idx];
 
-            if (abs_idx < bucket->capacity) {
-                kvpair_t* slot = &bucket->slots[abs_idx];
-
-                // Insert new key-value pair
-                group->ctrl[slot_offset] = hash_fragment;
-                slot->key                = key;
-                slot->key_size           = key_size;
-                slot->value              = value;
-                bucket->size++;
-
-                return slot;
-            }
+            group->ctrl[slot_offset] = hash_fragment;
+            slot->key                = key;
+            slot->key_size           = key_size;
+            slot->value              = value;
+            bucket->size++;
+            return slot;
         }
 
-        // Check if we hit an empty slot (end of probe sequence)
-        if (group_match_empty(group) != 0) {
-            break;
-        }
+        if (__builtin_expect(group_match_empty(group), 0)) break;
 
-        group_idx = (group_idx + probe + 1) % bucket->group_count;
+        // Quadratic probing
+        group_idx = (group_idx + probe + 1) & bucket->group_mask;
     }
-
-    return NULL;  // Bucket is full
+    return NULL;
 }
 
 /**
