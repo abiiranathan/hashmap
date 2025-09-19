@@ -1,9 +1,9 @@
 #ifndef SWISS_HASHMAP_H
 #define SWISS_HASHMAP_H
 
-#include <stdbool.h>  // for bool
-#include <stdint.h>   // for uint64_t
-#include <stdlib.h>   // for size_t
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,12 +14,12 @@ extern "C" {
  */
 typedef uint64_t (*hash_fn_t)(const void* key, size_t key_size);
 typedef bool (*key_eq_fn_t)(const void* key1, size_t key1_size, const void* key2, size_t key2_size);
+
 typedef void (*key_free_fn_t)(void* key);
 typedef void (*value_free_fn_t)(void* value);
 
 /**
  * Opaque hashmap structure.
- * Implementation details are hidden in the source file.
  */
 typedef struct hashmap_t hashmap_t;
 
@@ -27,17 +27,17 @@ typedef struct hashmap_t hashmap_t;
  * Result structure for hashmap operations.
  */
 typedef struct {
-    bool success;
-    void* value;
+    bool success;  // true if operation successful, false otherwise
+    void* value;   // Value returned from find operation.
 } hashmap_result_t;
 
 /**
  * Creates a new Swiss table hashmap with incremental rehashing.
  * @param initial_capacity Initial capacity of the hashmap.
- * @param hash_fn Hash function for keys (NULL for default FNV-1a).
+ * @param hash_fn Hash function for keys (NULL for default simd optimized hash).
  * @param key_eq_fn Key equality function (NULL for default memcmp).
- * @param key_free_fn Key cleanup function (optional, can be NULL).
- * @param value_free_fn Value cleanup function (optional, can be NULL).
+ * @param key_free_fn Key cleanup function (optional, can be NULL if not heap allocated).
+ * @param value_free_fn Value cleanup function (optional, can be NULL if not heap allocated).
  * @return Pointer to new hashmap on success, NULL on failure.
  * @note Caller must free the returned hashmap using hashmap_destroy().
  */
@@ -58,7 +58,6 @@ void hashmap_destroy(hashmap_t* map);
  * @param key Pointer to key data.
  * @param key_size Size of key in bytes.
  * @param value Pointer to value data.
- * @param value_size Size of value in bytes (unused if value_size was set in create).
  * @return Result structure indicating success and any previous value.
  * @note The hashmap takes ownership of key and value pointers.
  */
@@ -80,8 +79,7 @@ hashmap_result_t hashmap_get(hashmap_t* map, const void* key, size_t key_size);
  * @param map Pointer to hashmap.
  * @param key Pointer to key data.
  * @param key_size Size of key in bytes.
- * @return Result structure with removed value or NULL if not found.
- * @note true on success or false on failure.
+ * @return true on success or false on failure.
  */
 bool hashmap_remove(hashmap_t* map, const void* key, size_t key_size);
 
@@ -111,3 +109,5 @@ bool hashmap_is_rehashing(const hashmap_t* map);
 #endif
 
 #endif /* SWISS_HASHMAP_H */
+
+

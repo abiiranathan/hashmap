@@ -20,6 +20,8 @@
 /** Group size for Swiss table (SIMD width & must be power of 2) */
 #define GROUP_SIZE 16
 
+static_assert((GROUP_SIZE & (GROUP_SIZE - 1)) == 0, "GROUP_SIZE  must be a power of 2");
+
 /** Control byte values for Swiss table metadata */
 #define CTRL_EMPTY    (uint8_t)0x80  // 10000000 - empty slot
 #define CTRL_DELETED  (uint8_t)0xFE  // 11111110 - deleted slot
@@ -42,7 +44,7 @@
 #define IS_DELETED(ctrl) ((ctrl) == CTRL_DELETED)
 
 /** Check if control byte represents a full slot (has hash fragment) */
-#define IS_FULL(ctrl) ((ctrl) < 0x80)  // CRITICAL FIX: Full slots have high bit = 0
+#define IS_FULL(ctrl) ((ctrl) < 0x80)  // Full slots have high bit = 0
 
 // Helper function to compute next power of two
 static size_t next_power_of_two(size_t n) {
@@ -71,17 +73,10 @@ typedef struct {
  * Generic implementation using void pointers.
  */
 typedef struct {
-    /** Cached full hash of the key to avoid recomputation */
-    uint64_t key_hash;
-
-    /** Pointer to key data */
-    void* key;
-
-    /** Actual key size */
-    size_t key_size;
-
-    /** Pointer to value data */
-    void* value;
+    uint64_t key_hash; /** Cached full hash of the key to avoid recomputation */
+    void* key;         /** Pointer to key data */
+    size_t key_size;   /** Actual key size */
+    void* value;       /** Pointer to value data */
 } kvpair_t;
 
 /**
@@ -461,7 +456,7 @@ static void advance_rehash(hashmap_t* map) {
 
         uint8_t ctrl = old_bucket->groups[group_idx].ctrl[offset];
 
-        // CRITICAL FIX: Only rehash actually full slots
+        // Only rehash actually full slots
         if (IS_FULL(ctrl)) {
             kvpair_t* old_slot = &old_bucket->slots[slot_idx];
 
@@ -511,15 +506,6 @@ static void advance_rehash(hashmap_t* map) {
     }
 }
 
-/**
- * Create a new hashmap with the specified parameters.
- * @param initial_capacity Initial capacity of the hashmap.
- * @param hash_fn Hash function for keys (NULL for default).
- * @param key_eq_fn Key equality function (NULL for default).
- * @param key_free_fn Key cleanup function (optional).
- * @param value_free_fn Value cleanup function (optional).
- * @return Pointer to new hashmap on success, NULL on failure.
- */
 hashmap_t* hashmap_create(size_t initial_capacity, hash_fn_t hash_fn, key_eq_fn_t key_eq_fn,
                           key_free_fn_t key_free_fn, value_free_fn_t value_free_fn) {
 
@@ -565,14 +551,7 @@ void hashmap_destroy(hashmap_t* map) {
     free(map);
 }
 
-/**
- * Insert or update a key-value pair in the hashmap.
- * @param map Pointer to hashmap.
- * @param key Pointer to key data.
- * @param key_size Size of key in bytes.
- * @param value Pointer to value data.
- * @return Result structure indicating success and previous value.
- */
+
 hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void* value) {
     hashmap_result_t result = {false, NULL};
     if (map == NULL || key == NULL) {
@@ -582,7 +561,7 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
     advance_rehash(map);
     uint64_t hash = map->hash_fn(key, key_size);
 
-    // Step 1: Check primary table for an existing key. If found, update it.
+    // Check primary table for an existing key. If found, update it.
     kvpair_t* slot = bucket_find(&map->primary, key, key_size, hash, map->key_eq_fn);
     if (slot != NULL) {
         // Key exists in primary. Free the incoming duplicate key and the old value.
@@ -594,7 +573,7 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
         return result;
     }
 
-    // Step 2: If rehashing, check secondary table. If found, update it.
+    // If rehashing, check secondary table. If found, update it.
     if (map->rehash_state.active) {
         slot = bucket_find(&map->secondary, key, key_size, hash, map->key_eq_fn);
         if (slot != NULL) {
@@ -608,9 +587,8 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
         }
     }
 
-    // --- Key does NOT exist in either table. Proceed with insertion. ---
 
-    // Step 3: Check if the primary table is full. If so, start a rehash.
+    // Check if the primary table is full. If so, start a rehash.
     if (map->primary.size >= (size_t)(map->primary.capacity * HASHMAP_MAX_LOAD_FACTOR)) {
         if (!map->rehash_state.active) {
             size_t new_capacity = map->primary.capacity * 2;
@@ -630,7 +608,7 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
         }
     }
 
-    // Step 4: Insert the new element into the primary table.
+    // Insert the new element into the primary table.
     slot = bucket_insert(&map->primary, key, key_size, value, hash, map->key_eq_fn);
     if (slot != NULL) {
         result.success = true;
@@ -643,20 +621,12 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
     return result;
 }
 
-/**
- * Look up a value by key in the hashmap.
- * @param map Pointer to hashmap.
- * @param key Pointer to key data.
- * @param key_size Size of key in bytes.
- * @return Result structure with found value or NULL if not found.
- */
 hashmap_result_t hashmap_get(hashmap_t* map, const void* key, size_t key_size) {
     hashmap_result_t result = {false, NULL};
     if (map == NULL || key == NULL) {
         return result;
     }
 
-    // Advance incremental rehashing
     advance_rehash(map);
 
     uint64_t hash = map->hash_fn(key, key_size);
@@ -681,19 +651,11 @@ hashmap_result_t hashmap_get(hashmap_t* map, const void* key, size_t key_size) {
     return result;
 }
 
-/**
- * Remove a key-value pair from the hashmap.
- * @param map Pointer to hashmap.
- * @param key Pointer to key data.
- * @param key_size Size of key in bytes.
- * @return true if removed or false if not found or invalid arguments.
- */
 bool hashmap_remove(hashmap_t* map, const void* key, size_t key_size) {
     if (map == NULL || key == NULL) {
         return false;
     }
 
-    // Advance incremental rehashing
     advance_rehash(map);
 
     uint64_t hash = map->hash_fn(key, key_size);
@@ -733,11 +695,6 @@ bool hashmap_remove(hashmap_t* map, const void* key, size_t key_size) {
     return false;
 }
 
-/**
- * Get the current number of key-value pairs in the hashmap.
- * @param map Pointer to hashmap.
- * @return Number of pairs, or 0 if map is NULL.
- */
 size_t hashmap_size(const hashmap_t* map) {
     if (map == NULL) {
         return 0;
@@ -746,11 +703,6 @@ size_t hashmap_size(const hashmap_t* map) {
     return map->primary.size + map->secondary.size;
 }
 
-/**
- * Get the current load factor of the hashmap.
- * @param map Pointer to hashmap.
- * @return Load factor as a float between 0.0 and 1.0.
- */
 float hashmap_load_factor(const hashmap_t* map) {
     if (map == NULL || map->primary.capacity == 0) {
         return 0.0f;
@@ -759,11 +711,6 @@ float hashmap_load_factor(const hashmap_t* map) {
     return (float)(hashmap_size(map) / (float)map->primary.capacity);
 }
 
-/**
- * Check if incremental rehashing is currently active.
- * @param map Pointer to hashmap.
- * @return True if rehashing is in progress.
- */
 bool hashmap_is_rehashing(const hashmap_t* map) {
     return map != NULL && map->rehash_state.active;
 }
