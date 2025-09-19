@@ -167,21 +167,6 @@ static uint32_t group_match_empty(const group_t* group) {
     return (uint32_t)_mm_movemask_epi8(cmp);
 }
 
-/**
- * Get the index of the lowest set bit.
- * @param mask Bitmask to analyze.
- * @return Index of lowest set bit, or 32 if no bits set.
- */
-static inline uint32_t trailing_zeros(uint32_t mask) {
-    return mask > 0 ? (uint32_t)__builtin_ctz(mask) : 32;
-}
-
-/**
- * Initialize a bucket with the specified capacity.
- * @param bucket Pointer to bucket to initialize.
- * @param capacity Desired capacity (will be rounded up to multiple of GROUP_SIZE).
- * @return True on success, false on allocation failure.
- */
 static bool bucket_init(bucket_t* bucket, size_t capacity) {
     if (capacity < HASHMAP_MIN_CAPACITY) {
         capacity = HASHMAP_MIN_CAPACITY;
@@ -216,12 +201,6 @@ static bool bucket_init(bucket_t* bucket, size_t capacity) {
     return true;
 }
 
-/**
- * Destroy a bucket and free all associated memory.
- * @param bucket Pointer to bucket to destroy.
- * @param key_free Function to free keys (optional).
- * @param value_free Function to free values (optional).
- */
 static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_fn_t value_free) {
     if (bucket == NULL) {
         return;
@@ -277,15 +256,6 @@ static void bucket_destroy(bucket_t* bucket, key_free_fn_t key_free, value_free_
     bucket->group_count = 0;
 }
 
-/**
- * Find a key in a bucket using cached hash for faster comparison.
- * @param bucket Pointer to bucket to search.
- * @param key Key to find.
- * @param key_size Size of key in bytes.
- * @param hash Pre-computed hash of the key.
- * @param key_eq Key equality function.
- * @return Pointer to found slot, or NULL if not found.
- */
 static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key_size,
                              uint64_t hash, key_eq_fn_t key_eq) {
     if (__builtin_expect(bucket->capacity == 0, 0)) {
@@ -343,16 +313,6 @@ static kvpair_t* bucket_find(const bucket_t* bucket, const void* key, size_t key
     return NULL;
 }
 
-/**
- * Insert or update a key-value pair in the bucket with cached hash.
- * @param bucket Pointer to bucket for insertion.
- * @param key Key to insert.
- * @param key_size Size of key in bytes.
- * @param value Value to insert.
- * @param hash Pre-computed hash of the key.
- * @param key_eq Key equality function.
- * @return Pointer to the inserted/updated slot, NULL on failure.
- */
 static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, void* value,
                                uint64_t hash, key_eq_fn_t key_eq) {
     if (__builtin_expect(bucket->capacity == 0, 0)) return NULL;
@@ -402,15 +362,6 @@ static kvpair_t* bucket_insert(bucket_t* bucket, void* key, size_t key_size, voi
     return NULL;
 }
 
-/**
- * Remove a key from the bucket.
- * @param bucket Pointer to bucket for removal.
- * @param key Key to remove.
- * @param key_size Size of key in bytes.
- * @param hash Pre-computed hash of the key.
- * @param key_eq Key equality function.
- * @return Pointer to removed slot, NULL if not found.
- */
 static kvpair_t* bucket_remove(bucket_t* bucket, const void* key, size_t key_size, uint64_t hash,
                                key_eq_fn_t key_eq) {
     kvpair_t* slot = bucket_find(bucket, key, key_size, hash, key_eq);
@@ -430,10 +381,6 @@ static kvpair_t* bucket_remove(bucket_t* bucket, const void* key, size_t key_siz
     return slot;
 }
 
-/**
- * Perform one batch of incremental rehashing using cached hashes.
- * @param map Pointer to hashmap performing rehashing.
- */
 static void advance_rehash(hashmap_t* map) {
     if (!map->rehash_state.active) {
         return;
@@ -536,10 +483,6 @@ hashmap_t* hashmap_create(size_t initial_capacity, hash_fn_t hash_fn, key_eq_fn_
     return map;
 }
 
-/**
- * Destroy a hashmap and free all associated memory.
- * @param map Pointer to hashmap to destroy.
- */
 void hashmap_destroy(hashmap_t* map) {
     if (map == NULL) {
         return;
@@ -550,7 +493,6 @@ void hashmap_destroy(hashmap_t* map) {
 
     free(map);
 }
-
 
 hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void* value) {
     hashmap_result_t result = {false, NULL};
@@ -586,7 +528,6 @@ hashmap_result_t hashmap_insert(hashmap_t* map, void* key, size_t key_size, void
             return result;
         }
     }
-
 
     // Check if the primary table is full. If so, start a rehash.
     if (map->primary.size >= (size_t)(map->primary.capacity * HASHMAP_MAX_LOAD_FACTOR)) {

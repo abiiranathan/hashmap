@@ -3,28 +3,26 @@
 
 # Compiler settings
 CC = gcc
-CFLAGS = -std=c23 -Wall -Wextra -Werror -O3 -march=native -flto
-DEBUG_CFLAGS = -std=c23 -Wall -Wextra -Werror -pedantic -g -O0 -DDEBUG -fsanitize=address -fsanitize=undefined
+CFLAGS = -std=c23 -Wall -Wextra -Werror -O3 -march=native -flto -msse2 -mavx2
+DEBUG_CFLAGS = -std=c23 -Wall -Wextra -Werror -pedantic -g -O0 -DDEBUG -fsanitize=address -fsanitize=undefined -msse2 -mavx2
 
 # Platform-specific settings
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)
-    LDFLAGS = -lm -lxxhash
-    SIMD_FLAGS = -msse2 -mavx2
+    LDFLAGS = -lm
 endif
 ifeq ($(UNAME_S),Darwin)
-    LDFLAGS = -lm -lxxhash
-    SIMD_FLAGS = -msse2 -mavx2
+    LDFLAGS = -lm
 endif
 ifeq ($(OS),Windows_NT)
-    LDFLAGS = -lm -lxxhash
-    SIMD_FLAGS = -msse2 -mavx2
+    LDFLAGS = -lm
     EXE_SUFFIX = .exe
 endif
 
-# Add SIMD flags
-CFLAGS += $(SIMD_FLAGS)
-DEBUG_CFLAGS += $(SIMD_FLAGS)
+# Installation directories
+PREFIX ?= /usr/local
+INCLUDEDIR = $(PREFIX)/include
+LIBDIR = $(PREFIX)/lib
 
 # Source files
 HASHMAP_SRC = swiss_hashmap.c
@@ -37,13 +35,17 @@ TEST_OBJ = $(TEST_SRC:.c=.o)
 DEBUG_HASHMAP_OBJ = $(HASHMAP_SRC:.c=_debug.o)
 DEBUG_TEST_OBJ = $(TEST_SRC:.c=_debug.o)
 
+# Library files
+STATIC_LIB = libswiss_hashmap.a
+SHARED_LIB = libswiss_hashmap.so
+
 # Executables
 TEST_EXE = swiss_test$(EXE_SUFFIX)
 DEBUG_TEST_EXE = swiss_test_debug$(EXE_SUFFIX)
 
 # Default target
 .PHONY: all
-all: $(TEST_EXE)
+all: $(TEST_EXE) $(STATIC_LIB)
 
 # Release build
 $(TEST_EXE): $(HASHMAP_OBJ) $(TEST_OBJ)
@@ -54,6 +56,14 @@ $(HASHMAP_OBJ): $(HASHMAP_SRC) $(HEADER)
 
 $(TEST_OBJ): $(TEST_SRC) $(HEADER)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Static library
+$(STATIC_LIB): $(HASHMAP_OBJ)
+	ar rcs $@ $^
+
+# Shared library (Linux/macOS)
+$(SHARED_LIB): $(HASHMAP_SRC) $(HEADER)
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $< $(LDFLAGS)
 
 # Debug build
 .PHONY: debug
@@ -77,7 +87,7 @@ test: $(TEST_EXE)
 test-debug: $(DEBUG_TEST_EXE)
 	./$(DEBUG_TEST_EXE)
 
-# Valgrind memory check (Linux/macOS only)
+# Memory check with valgrind (Linux/macOS only)
 .PHONY: memcheck
 memcheck: debug
 	@if command -v valgrind >/dev/null 2>&1; then \
@@ -87,7 +97,7 @@ memcheck: debug
 		echo "Valgrind not found, skipping memory check"; \
 	fi
 
-# Performance profiling (Linux only, requires perf)
+# Performance profiling (requires perf on Linux)
 .PHONY: profile
 profile: $(TEST_EXE)
 	@if command -v perf >/dev/null 2>&1; then \
@@ -98,40 +108,54 @@ profile: $(TEST_EXE)
 		echo "perf not found, skipping profiling"; \
 	fi
 
-# Static analysis with clang-tidy (if available)
-.PHONY: lint
-lint:
-	@if command -v clang-tidy >/dev/null 2>&1; then \
-		echo "Running static analysis..."; \
-		clang-tidy $(HASHMAP_SRC) $(TEST_SRC) -- $(CFLAGS); \
-	else \
-		echo "clang-tidy not found, skipping static analysis"; \
+# Install library and headers
+.PHONY: install
+install: $(STATIC_LIB) $(HEADER)
+	@echo "Installing to $(PREFIX)..."
+	@install -d $(INCLUDEDIR) $(LIBDIR)
+	@install -m 644 $(HEADER) $(INCLUDEDIR)/
+	@install -m 644 $(STATIC_LIB) $(LIBDIR)/
+	@if [ -f $(SHARED_LIB) ]; then \
+		install -m 755 $(SHARED_LIB) $(LIBDIR)/; \
 	fi
+	@echo "Installation complete"
 
-# Format code with clang-format (if available)
-.PHONY: format
-format:
-	@if command -v clang-format >/dev/null 2>&1; then \
-		echo "Formatting code..."; \
-		clang-format -i $(HASHMAP_SRC) $(TEST_SRC) $(HEADER); \
-	else \
-		echo "clang-format not found, skipping formatting"; \
-	fi
+# Uninstall library and headers
+.PHONY: uninstall
+uninstall:
+	@echo "Removing installed files..."
+	@rm -f $(INCLUDEDIR)/$(HEADER)
+	@rm -f $(LIBDIR)/$(STATIC_LIB)
+	@rm -f $(LIBDIR)/$(SHARED_LIB)
+	@echo "Uninstall complete"
 
-# Benchmark specific targets
-.PHONY: bench-insert
-bench-insert: $(TEST_EXE)
-	@echo "Running insertion benchmark..."
-	@./$(TEST_EXE) 2>/dev/null | grep -A 10 "Benchmarking insertions"
+# Clean build artifacts
+.PHONY: clean
+clean:
+	@echo "Cleaning build artifacts..."
+	@rm -f $(HASHMAP_OBJ) $(TEST_OBJ) $(DEBUG_HASHMAP_OBJ) $(DEBUG_TEST_OBJ)
+	@rm -f $(TEST_EXE) $(DEBUG_TEST_EXE)
+	@rm -f $(STATIC_LIB) $(SHARED_LIB)
+	@rm -f perf.data perf.data.old
+	@echo "Clean complete"
 
-.PHONY: bench-lookup
-bench-lookup: $(TEST_EXE)
-	@echo "Running lookup benchmark..."
-	@./$(TEST_EXE) 2>/dev/null | grep -A 15 "Benchmarking lookups"
-
-# Assembly output (for optimization inspection)
-.PHONY: asm
-asm: $(HASHMAP_SRC)
-	$(CC) $(CFLAGS) -S -o swiss_hashmap.s $<
-	@echo "Assembly output written to swiss_hashmap.s"
-
+# Show help
+.PHONY: help
+help:
+	@echo "Swiss Table Hashmap Makefile"
+	@echo ""
+	@echo "Targets:"
+	@echo "  all        - Build test executable and static library (default)"
+	@echo "  debug      - Build debug version with sanitizers"
+	@echo "  test       - Run release tests"
+	@echo "  test-debug - Run debug tests"
+	@echo "  memcheck   - Run valgrind memory check (requires valgrind)"
+	@echo "  profile    - Run performance profiling (requires perf)"
+	@echo "  install    - Install library and headers to $(PREFIX)"
+	@echo "  uninstall  - Remove installed files"
+	@echo "  clean      - Remove all build artifacts"
+	@echo "  help       - Show this help message"
+	@echo ""
+	@echo "Variables:"
+	@echo "  PREFIX     - Installation prefix (default: /usr/local)"
+	@echo "  CC         - Compiler (default: gcc)"
